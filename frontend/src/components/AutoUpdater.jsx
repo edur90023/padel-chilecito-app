@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 
 // Versión embebida en este paquete de código del frontend
-const LOCAL_VERSION = '1.3.0';
+const LOCAL_VERSION = '1.4.0';
 
 export default function AutoUpdater() {
     const [updateAvailable, setUpdateAvailable] = useState(false);
