@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import axios from 'axios';
 
 const extractYouTubeId = (url) => {
@@ -485,14 +486,23 @@ function LiveStreamManagement() {
                             Genera un enlace directo para que el operador de streaming controle las encuestas y el overlay transparente en OBS.
                         </p>
                     </div>
-                    <button
-                        type="button"
-                        disabled={generatingPollLink}
-                        onClick={handleGeneratePollOperatorLink}
-                        className="px-4 py-2.5 rounded-xl bg-lime-500 hover:bg-lime-400 text-slate-950 font-extrabold text-xs sm:text-sm transition whitespace-nowrap disabled:opacity-50"
-                    >
-                        {generatingPollLink ? 'Generando...' : 'Generar Enlace Operador Encuesta'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                            to="/operator/encuesta"
+                            className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs sm:text-sm transition whitespace-nowrap flex items-center gap-2"
+                        >
+                            <i className="fas fa-sliders-h"></i>
+                            <span>Abrir Panel de Encuestas</span>
+                        </Link>
+                        <button
+                            type="button"
+                            disabled={generatingPollLink}
+                            onClick={handleGeneratePollOperatorLink}
+                            className="px-4 py-2.5 rounded-xl bg-lime-500 hover:bg-lime-400 text-slate-950 font-extrabold text-xs sm:text-sm transition whitespace-nowrap disabled:opacity-50"
+                        >
+                            {generatingPollLink ? 'Generando...' : 'Generar Enlace Operador Encuesta'}
+                        </button>
+                    </div>
                 </div>
 
                 {pollOperatorLink && (

@@ -473,107 +473,115 @@ function LivePollOperatorPanel() {
         );
     };
 
-    const renderControlButtons = (courtId, poll, courtName, compact = false) => (
-        <div className={`grid grid-cols-1 ${compact ? 'sm:grid-cols-2 gap-2.5' : 'sm:grid-cols-2 gap-3'}`}>
-            {/* 1. INICIAR / ABIERTA */}
-            <button
-                type="button"
-                disabled={submitting}
-                onClick={() =>
-                    handleControlUpdate(
-                        courtId,
-                        { status: poll.status === 'open' ? 'closed' : 'open' },
-                        poll.status === 'open'
-                            ? `Votación pausada en ${courtName}.`
-                            : `¡Votación ABIERTA en ${courtName}!`
-                    )
-                }
-                className={`${compact ? 'min-h-[46px] px-3 py-2 text-xs' : 'min-h-[54px] px-4 py-3 text-sm'} rounded-xl font-bold transition flex items-center justify-between border ${
-                    poll.status === 'open'
-                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400 shadow-lg shadow-emerald-600/20'
-                        : 'bg-gray-900 hover:bg-gray-700 text-emerald-300 border-emerald-500/40'
-                }`}
-            >
-                <span className="flex items-center gap-2 min-w-0">
-                    <i className={`fas ${poll.status === 'open' ? 'fa-lock-open' : 'fa-play'} flex-shrink-0`}></i>
-                    <span className="truncate">{poll.status === 'open' ? 'ABIERTA (Pausar)' : 'INICIAR / ABIERTA'}</span>
-                </span>
-                <span className="text-[11px] font-extrabold opacity-90 ml-2 flex-shrink-0">
-                    {poll.status === 'open' ? 'ON' : poll.status === 'closed' ? 'PAUSADA' : 'BORRADOR'}
-                </span>
-            </button>
+    const renderControlButtons = (courtId, poll, courtName, compact = false) => {
+        const hasPoll = Boolean(poll);
+        const isOpen = poll?.status === 'open';
+        const showOverlay = Boolean(poll?.showOverlay);
+        const showResults = Boolean(poll?.showResults);
+        const disabled = submitting || !hasPoll;
 
-            {/* 2. MOSTRAR EN VIVO (Overlay ON/OFF) */}
-            <button
-                type="button"
-                disabled={submitting}
-                onClick={() =>
-                    handleControlUpdate(
-                        courtId,
-                        { showOverlay: !poll.showOverlay },
-                        !poll.showOverlay
-                            ? `Gráfica activada en OBS (${courtName}).`
-                            : `Gráfica ocultada del overlay OBS (${courtName}).`
-                    )
-                }
-                className={`${compact ? 'min-h-[46px] px-3 py-2 text-xs' : 'min-h-[54px] px-4 py-3 text-sm'} rounded-xl font-bold transition flex items-center justify-between border ${
-                    poll.showOverlay
-                        ? 'bg-cyan-600 hover:bg-cyan-500 text-white border-cyan-300 shadow-lg shadow-cyan-600/25'
-                        : 'bg-gray-900 hover:bg-gray-700 text-cyan-300 border-cyan-500/40'
-                }`}
-            >
-                <span className="flex items-center gap-2 min-w-0">
-                    <i className={`fas ${poll.showOverlay ? 'fa-eye' : 'fa-eye-slash'} flex-shrink-0`}></i>
-                    <span className="truncate">MOSTRAR EN VIVO (OBS)</span>
-                </span>
-                <span className="text-[11px] font-extrabold ml-2 flex-shrink-0">
-                    {poll.showOverlay ? 'ON' : 'OFF'}
-                </span>
-            </button>
+        return (
+            <div className={`grid grid-cols-1 ${compact ? 'sm:grid-cols-2 gap-2.5' : 'sm:grid-cols-2 gap-3'} ${!hasPoll ? 'opacity-55' : ''}`}>
+                {/* 1. INICIAR / ABIERTA */}
+                <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() =>
+                        handleControlUpdate(
+                            courtId,
+                            { status: isOpen ? 'closed' : 'open' },
+                            isOpen
+                                ? `Votación pausada en ${courtName}.`
+                                : `¡Votación ABIERTA en ${courtName}!`
+                        )
+                    }
+                    className={`${compact ? 'min-h-[46px] px-3 py-2 text-xs' : 'min-h-[54px] px-4 py-3 text-sm'} rounded-xl font-bold transition flex items-center justify-between border disabled:cursor-not-allowed ${
+                        isOpen
+                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400 shadow-lg shadow-emerald-600/20'
+                            : 'bg-gray-900 hover:bg-gray-700 text-emerald-300 border-emerald-500/40'
+                    }`}
+                >
+                    <span className="flex items-center gap-2 min-w-0">
+                        <i className={`fas ${isOpen ? 'fa-lock-open' : 'fa-play'} flex-shrink-0`}></i>
+                        <span className="truncate">{isOpen ? 'ABIERTA (Pausar)' : 'INICIAR / ABIERTA'}</span>
+                    </span>
+                    <span className="text-[11px] font-extrabold opacity-90 ml-2 flex-shrink-0">
+                        {!hasPoll ? 'SIN DATOS' : isOpen ? 'ON' : poll.status === 'closed' ? 'PAUSADA' : 'BORRADOR'}
+                    </span>
+                </button>
 
-            {/* 3. MOSTRAR RESULTADOS */}
-            <button
-                type="button"
-                disabled={submitting}
-                onClick={() =>
-                    handleControlUpdate(
-                        courtId,
-                        { showResults: !poll.showResults, showOverlay: !poll.showResults ? true : poll.showOverlay },
-                        !poll.showResults
-                            ? `Modo Resultados activado en ${courtName}.`
-                            : `Vista de votación restaurada en ${courtName}.`
-                    )
-                }
-                className={`${compact ? 'min-h-[46px] px-3 py-2 text-xs' : 'min-h-[54px] px-4 py-3 text-sm'} rounded-xl font-bold transition flex items-center justify-between border ${
-                    poll.showResults
-                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-300 shadow-lg shadow-amber-500/20'
-                        : 'bg-gray-900 hover:bg-gray-700 text-amber-300 border-amber-500/40'
-                }`}
-            >
-                <span className="flex items-center gap-2 min-w-0">
-                    <i className="fas fa-trophy flex-shrink-0"></i>
-                    <span className="truncate">MOSTRAR RESULTADOS</span>
-                </span>
-                <span className="text-[11px] font-extrabold ml-2 flex-shrink-0">
-                    {poll.showResults ? 'ON' : 'OFF'}
-                </span>
-            </button>
+                {/* 2. MOSTRAR EN VIVO (Overlay ON/OFF) */}
+                <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() =>
+                        handleControlUpdate(
+                            courtId,
+                            { showOverlay: !showOverlay },
+                            !showOverlay
+                                ? `Gráfica activada en OBS (${courtName}).`
+                                : `Gráfica ocultada del overlay OBS (${courtName}).`
+                        )
+                    }
+                    className={`${compact ? 'min-h-[46px] px-3 py-2 text-xs' : 'min-h-[54px] px-4 py-3 text-sm'} rounded-xl font-bold transition flex items-center justify-between border disabled:cursor-not-allowed ${
+                        showOverlay
+                            ? 'bg-cyan-600 hover:bg-cyan-500 text-white border-cyan-300 shadow-lg shadow-cyan-600/25'
+                            : 'bg-gray-900 hover:bg-gray-700 text-cyan-300 border-cyan-500/40'
+                    }`}
+                >
+                    <span className="flex items-center gap-2 min-w-0">
+                        <i className={`fas ${showOverlay ? 'fa-eye' : 'fa-eye-slash'} flex-shrink-0`}></i>
+                        <span className="truncate">MOSTRAR EN VIVO (OBS)</span>
+                    </span>
+                    <span className="text-[11px] font-extrabold ml-2 flex-shrink-0">
+                        {showOverlay ? 'ON' : 'OFF'}
+                    </span>
+                </button>
 
-            {/* 4. FINALIZAR Y GUARDAR GANADOR */}
-            <button
-                type="button"
-                disabled={submitting}
-                onClick={() => handleFinalize(courtId)}
-                className={`${compact ? 'min-h-[46px] px-3 py-2 text-xs' : 'min-h-[54px] px-4 py-3 text-sm'} rounded-xl font-bold transition flex items-center justify-between bg-rose-600 hover:bg-rose-500 text-white border border-rose-400 shadow-lg shadow-rose-600/20`}
-            >
-                <span className="flex items-center gap-2 min-w-0">
-                    <i className="fas fa-flag-checkered flex-shrink-0"></i>
-                    <span className="truncate">FINALIZAR Y GUARDAR</span>
-                </span>
-                <i className="fas fa-arrow-right text-xs ml-2 flex-shrink-0"></i>
-            </button>
-        </div>
-    );
+                {/* 3. MOSTRAR RESULTADOS */}
+                <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() =>
+                        handleControlUpdate(
+                            courtId,
+                            { showResults: !showResults, showOverlay: !showResults ? true : showOverlay },
+                            !showResults
+                                ? `Modo Resultados activado en ${courtName}.`
+                                : `Vista de votación restaurada en ${courtName}.`
+                        )
+                    }
+                    className={`${compact ? 'min-h-[46px] px-3 py-2 text-xs' : 'min-h-[54px] px-4 py-3 text-sm'} rounded-xl font-bold transition flex items-center justify-between border disabled:cursor-not-allowed ${
+                        showResults
+                            ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-300 shadow-lg shadow-amber-500/20'
+                            : 'bg-gray-900 hover:bg-gray-700 text-amber-300 border-amber-500/40'
+                    }`}
+                >
+                    <span className="flex items-center gap-2 min-w-0">
+                        <i className="fas fa-trophy flex-shrink-0"></i>
+                        <span className="truncate">MOSTRAR RESULTADOS</span>
+                    </span>
+                    <span className="text-[11px] font-extrabold ml-2 flex-shrink-0">
+                        {showResults ? 'ON' : 'OFF'}
+                    </span>
+                </button>
+
+                {/* 4. FINALIZAR Y GUARDAR GANADOR */}
+                <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => handleFinalize(courtId)}
+                    className={`${compact ? 'min-h-[46px] px-3 py-2 text-xs' : 'min-h-[54px] px-4 py-3 text-sm'} rounded-xl font-bold transition flex items-center justify-between bg-rose-600 hover:bg-rose-500 text-white border border-rose-400 shadow-lg shadow-rose-600/20 disabled:cursor-not-allowed`}
+                >
+                    <span className="flex items-center gap-2 min-w-0">
+                        <i className="fas fa-flag-checkered flex-shrink-0"></i>
+                        <span className="truncate">FINALIZAR Y GUARDAR</span>
+                    </span>
+                    <i className="fas fa-arrow-right text-xs ml-2 flex-shrink-0"></i>
+                </button>
+            </div>
+        );
+    };
 
     const renderCreateFormForCourt = (courtId, courtName, hasActive, compact = false) => {
         const draft = draftsByCourt[courtId] || EMPTY_DRAFT();
@@ -1224,13 +1232,16 @@ function LivePollOperatorPanel() {
                                 </div>
                             </div>
                         ) : (
-                            <div className="bg-gray-800/80 border border-dashed border-gray-600 rounded-2xl p-6 text-center">
-                                <p className="text-sm font-semibold text-gray-300">
-                                    No hay ninguna encuesta activa en {selectedCourtMeta.name}.
-                                </p>
-                                <p className="text-xs text-gray-400 mt-1">
-                                    Completa los 4 nombres abajo para lanzar la votación de esta cancha.
-                                </p>
+                            <div className="bg-gray-800 border border-gray-700 rounded-2xl p-4 sm:p-6 shadow-xl space-y-4">
+                                <div className="border-b border-gray-700 pb-3">
+                                    <h3 className="text-base font-bold text-white">
+                                        Controles en Tiempo Real — {selectedCourtMeta.name}
+                                    </h3>
+                                    <p className="text-xs text-amber-300 mt-1">
+                                        No hay ninguna encuesta cargada en {selectedCourtMeta.name}. Completa los 4 jugadores abajo para habilitar estos botones.
+                                    </p>
+                                </div>
+                                {renderControlButtons(selectedCourtId, null, selectedCourtMeta.name, false)}
                             </div>
                         )}
 

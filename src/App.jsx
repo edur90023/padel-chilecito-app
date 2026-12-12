@@ -48,6 +48,12 @@ const OperatorRoute = ({ children }) => {
     return isOperator() ? children : <Navigate to="/login?error=unauthorized" />;
 };
 
+// Permite acceso tanto a Operador de Encuestas como a Administrador
+const OperatorOrAdminRoute = ({ children }) => {
+    const { isOperator, isAdmin } = useAuth();
+    return (isOperator() || isAdmin()) ? children : <Navigate to="/login?error=unauthorized" />;
+};
+
 // Ítem de navegación principal
 const NavItem = ({ to, icon, children, onClick }) => (
     <NavLink
@@ -556,7 +562,7 @@ function AppRoutesAndShell() {
                     <Route path="/login" element={<LoginPage />} />
                     <Route path="/operate" element={<OperatorPage />} />
                     <Route path="/admin/*" element={<ProtectedRoute><Admin /></ProtectedRoute>} />
-                    <Route path="/operator/encuesta" element={<OperatorRoute><OperatorPollView /></OperatorRoute>} />
+                    <Route path="/operator/encuesta" element={<OperatorOrAdminRoute><OperatorPollView /></OperatorOrAdminRoute>} />
                     <Route path="/operator/tournament/:tournamentId" element={<OperatorRoute><OperatorTournamentView /></OperatorRoute>} />
                     <Route path="/*" element={<PublicLayout />} />
                 </Routes>

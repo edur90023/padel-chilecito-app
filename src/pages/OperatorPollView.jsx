@@ -1,11 +1,11 @@
 import React from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import LivePollOperatorPanel from '../components/LivePollOperatorPanel';
 
 function OperatorPollView() {
     const navigate = useNavigate();
-    const { logout } = useAuth();
+    const { isAdmin, logout } = useAuth();
 
     const handleLogout = () => {
         logout();
@@ -28,13 +28,23 @@ function OperatorPollView() {
                             </span>
                         </div>
                     </div>
-                    <button
-                        type="button"
-                        onClick={handleLogout}
-                        className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-bold transition whitespace-nowrap"
-                    >
-                        Salir y Cerrar Sesión
-                    </button>
+                    <div className="flex items-center gap-2">
+                        {isAdmin() && (
+                            <Link
+                                to="/admin"
+                                className="px-3.5 py-2 rounded-lg bg-gray-700 hover:bg-gray-600 text-white text-xs sm:text-sm font-bold transition whitespace-nowrap"
+                            >
+                                <i className="fas fa-arrow-left mr-1.5"></i>Volver a Admin
+                            </Link>
+                        )}
+                        <button
+                            type="button"
+                            onClick={handleLogout}
+                            className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-bold transition whitespace-nowrap"
+                        >
+                            Salir y Cerrar Sesión
+                        </button>
+                    </div>
                 </div>
             </div>
 
