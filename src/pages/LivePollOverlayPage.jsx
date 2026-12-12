@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useLivePoll } from '../hooks/useLivePoll';
+import { useLivePoll, normalizeCourtId } from '../hooks/useLivePoll';
 import LivePollOverlayCard from '../components/LivePollOverlayCard';
 
 const POSITION_CONFIG = {
@@ -33,7 +33,8 @@ const POSITION_CONFIG = {
 
 function LivePollOverlayPage() {
     const [searchParams] = useSearchParams();
-    const { activePoll } = useLivePoll({ skipWakeupBanner: true });
+    const courtId = normalizeCourtId(searchParams.get('cancha') || searchParams.get('court') || 'cancha-1');
+    const { activePoll } = useLivePoll({ skipWakeupBanner: true, courtId });
     const [renderPoll, setRenderPoll] = useState(null);
     const [isVisible, setIsVisible] = useState(false);
     const [sweepTrigger, setSweepTrigger] = useState(0);
@@ -121,7 +122,13 @@ function LivePollOverlayPage() {
                             : 'cubic-bezier(0.4, 0, 1, 1)'
                     }}
                 >
-                    {renderPoll && <LivePollOverlayCard poll={renderPoll} sweepTrigger={sweepTrigger} />}
+                    {renderPoll && (
+                        <LivePollOverlayCard
+                            poll={renderPoll}
+                            courtId={courtId}
+                            sweepTrigger={sweepTrigger}
+                        />
+                    )}
                 </div>
             </div>
         </div>

@@ -152,6 +152,16 @@ const IOSInstallModal = ({ isOpen, onClose }) => {
     );
 };
 
+const EncuestaRedirect = () => {
+    const location = useLocation();
+    const params = new URLSearchParams(location.search);
+    const cancha = params.get('cancha') || params.get('court');
+    const target = cancha
+        ? `/live?tab=encuesta&cancha=${encodeURIComponent(cancha)}`
+        : '/live?tab=encuesta';
+    return <Navigate to={target} replace />;
+};
+
 const PublicLayout = () => {
     const { isAdmin, logout } = useAuth();
     const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -189,7 +199,9 @@ const PublicLayout = () => {
                     axios.get('/settings').catch(() => ({ data: { isCommunityEnabled: true, isRankingEnabled: true } })),
                     axios.get('/live-poll').catch(() => ({ data: { activePoll: null } }))
                 ]);
-                const pollIsOpen = pollRes.data?.activePoll?.status === 'open';
+                const pollsMap = pollRes.data?.pollsByCourt || {};
+                const pollIsOpen = pollRes.data?.activePoll?.status === 'open' ||
+                    Object.values(pollsMap).some((p) => p && p.status === 'open');
                 if ((liveRes.data && liveRes.data.isEnabled) || pollIsOpen) {
                     setIsLiveEnabled(true);
                 }
@@ -402,7 +414,7 @@ const PublicLayout = () => {
                 <Suspense fallback={<PageLoader />}>
                     <Routes>
                         <Route path="/live" element={<LivePage />} />
-                        <Route path="/encuesta" element={<Navigate to="/live?tab=encuesta" replace />} />
+                        <Route path="/encuesta" element={<EncuestaRedirect />} />
                         <Route path="/" element={<Home />} />
                         <Route path="/tournaments" element={<Tournament />} />
                         <Route path="/tournaments/:id" element={<TournamentPublicView />} />

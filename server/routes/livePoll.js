@@ -6,10 +6,56 @@ const auth = require('../middleware/auth');
 
 const isPollOperator = auth(['operator', 'admin']);
 
-// Estado en memoria (respaldo cuando MongoDB no está conectado o para transmisión inmediata)
-let memoryPollDoc = {
-    configKey: 'main_poll',
-    activePoll: null,
+const DEFAULT_COURTS = [
+    { id: 'cancha-1', name: 'Cancha 1' },
+    { id: 'cancha-2', name: 'Cancha 2' }
+];
+const MAX_COURTS = 8;
+
+const normalizeCourtId = (raw) => {
+    const val = String(raw || '').trim().toLowerCase();
+    if (!val || val === 'main_poll' || val === '1' || val === 'cancha1') return 'cancha-1';
+    if (val === '2' || val === 'cancha2') return 'cancha-2';
+    const slug = val
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 32);
+    return slug || 'cancha-1';
+};
+
+const configKeyForCourt = (courtId) => (
+    normalizeCourtId(courtId) === 'cancha-1' ? 'main_poll' : `court_${normalizeCourtId(courtId)}`
+);
+
+const ensureDefaultCourts = (courtsList) => {
+    const map = new Map();
+    if (Array.isArray(courtsList)) {
+        courtsList.forEach((c) => {
+            if (!c || !c.id) return;
+            const id = normalizeCourtId(c.id);
+            const name = String(c.name || '').trim() || id;
+            if (!map.has(id)) {
+                map.set(id, { id, name });
+            }
+        });
+    }
+    DEFAULT_COURTS.forEach((def) => {
+        if (!map.has(def.id)) {
+            map.set(def.id, { ...def });
+        }
+    });
+    return Array.from(map.values());
+};
+
+// Estado en memoria (respaldo cuando MongoDB no está conectado o para respuesta instantánea)
+let memoryState = {
+    courts: [...DEFAULT_COURTS],
+    pollsByCourt: {
+        'cancha-1': null,
+        'cancha-2': null
+    },
     dailyHistory: []
 };
 
@@ -42,47 +88,57 @@ const checkVoteFlood = (ip) => {
 
 const isDbConnected = () => mongoose.connection.readyState === 1;
 
-const serializePollState = (doc) => {
-    const rawActive = doc?.activePoll || null;
-    let activePoll = null;
+const serializeSinglePoll = (rawActive, courtMeta = { id: 'cancha-1', name: 'Cancha 1' }) => {
+    if (!rawActive) return null;
+    const optionsRaw = Array.isArray(rawActive.options) ? rawActive.options : [];
+    const totalVotes = optionsRaw.reduce((sum, opt) => sum + (Number(opt.votes) || 0), 0);
+    const maxVotes = optionsRaw.reduce((max, opt) => Math.max(max, Number(opt.votes) || 0), 0);
+    const leadingIds = maxVotes > 0
+        ? optionsRaw.filter((opt) => (Number(opt.votes) || 0) === maxVotes).map((opt) => opt.id)
+        : [];
 
-    if (rawActive) {
-        const optionsRaw = Array.isArray(rawActive.options) ? rawActive.options : [];
-        const totalVotes = optionsRaw.reduce((sum, opt) => sum + (Number(opt.votes) || 0), 0);
-        const maxVotes = optionsRaw.reduce((max, opt) => Math.max(max, Number(opt.votes) || 0), 0);
-        const leadingIds = maxVotes > 0
-            ? optionsRaw.filter(opt => (Number(opt.votes) || 0) === maxVotes).map(opt => opt.id)
-            : [];
+    return {
+        pollId: rawActive.pollId,
+        courtId: courtMeta.id,
+        courtName: courtMeta.name,
+        question: rawActive.question,
+        matchLabel: rawActive.matchLabel || '',
+        status: rawActive.status || 'draft',
+        showOverlay: Boolean(rawActive.showOverlay),
+        showResults: Boolean(rawActive.showResults),
+        totalVotes,
+        leadingIds,
+        options: optionsRaw.map((opt, idx) => {
+            const votes = Number(opt.votes) || 0;
+            const percentage = totalVotes > 0 ? Math.round((votes / totalVotes) * 1000) / 10 : 0;
+            return {
+                id: opt.id,
+                index: opt.index || idx + 1,
+                label: opt.label,
+                votes,
+                percentage
+            };
+        }),
+        createdAt: rawActive.createdAt || null,
+        updatedAt: rawActive.updatedAt || null
+    };
+};
 
-        activePoll = {
-            pollId: rawActive.pollId,
-            question: rawActive.question,
-            matchLabel: rawActive.matchLabel || '',
-            status: rawActive.status || 'draft',
-            showOverlay: Boolean(rawActive.showOverlay),
-            showResults: Boolean(rawActive.showResults),
-            totalVotes,
-            leadingIds,
-            options: optionsRaw.map((opt, idx) => {
-                const votes = Number(opt.votes) || 0;
-                const percentage = totalVotes > 0 ? Math.round((votes / totalVotes) * 1000) / 10 : 0;
-                return {
-                    id: opt.id,
-                    index: opt.index || idx + 1,
-                    label: opt.label,
-                    votes,
-                    percentage
-                };
-            }),
-            createdAt: rawActive.createdAt || null,
-            updatedAt: rawActive.updatedAt || null
-        };
-    }
+const serializeMultiCourtState = ({ courts, rawPollsByCourt, dailyHistory }, requestedCourtId = 'cancha-1') => {
+    const safeCourts = ensureDefaultCourts(courts);
+    const normCourtId = normalizeCourtId(requestedCourtId);
+    const pollsByCourt = {};
 
-    const dailyHistory = Array.isArray(doc?.dailyHistory)
-        ? doc.dailyHistory.map((item) => ({
+    safeCourts.forEach((court) => {
+        pollsByCourt[court.id] = serializeSinglePoll(rawPollsByCourt?.[court.id] || null, court);
+    });
+
+    const formattedHistory = Array.isArray(dailyHistory)
+        ? dailyHistory.map((item) => ({
             id: item.id,
             pollId: item.pollId,
+            courtId: item.courtId || 'cancha-1',
+            courtName: item.courtName || 'Cancha 1',
             question: item.question,
             matchLabel: item.matchLabel || '',
             winnerOptionId: item.winnerOptionId,
@@ -96,18 +152,103 @@ const serializePollState = (doc) => {
         : [];
 
     return {
-        activePoll,
-        dailyHistory,
+        courtId: normCourtId,
+        courts: safeCourts,
+        pollsByCourt,
+        activePoll: pollsByCourt[normCourtId] || null,
+        dailyHistory: formattedHistory,
         serverTime: new Date().toISOString()
     };
 };
 
-const broadcastPollState = (doc) => {
-    const payload = JSON.stringify(serializePollState(doc));
-    const message = `event: poll_update\ndata: ${payload}\n\n`;
+const getOrCreateMainDoc = async () => {
+    let mainDoc = await LivePoll.findOne({ configKey: 'main_poll' });
+    if (!mainDoc) {
+        mainDoc = await new LivePoll({
+            configKey: 'main_poll',
+            courtId: 'cancha-1',
+            courtName: 'Cancha 1',
+            courts: DEFAULT_COURTS,
+            activePoll: null,
+            dailyHistory: []
+        }).save();
+    } else {
+        const ensured = ensureDefaultCourts(mainDoc.courts);
+        if (!Array.isArray(mainDoc.courts) || mainDoc.courts.length < ensured.length) {
+            mainDoc.courts = ensured;
+            mainDoc.markModified('courts');
+            await mainDoc.save();
+        }
+    }
+    return mainDoc;
+};
+
+const getOrCreateCourtDoc = async (courtId, courtName) => {
+    const normId = normalizeCourtId(courtId);
+    const key = configKeyForCourt(normId);
+    if (key === 'main_poll') {
+        return getOrCreateMainDoc();
+    }
+    let doc = await LivePoll.findOne({ configKey: key });
+    if (!doc) {
+        doc = await new LivePoll({
+            configKey: key,
+            courtId: normId,
+            courtName: courtName || normId,
+            activePoll: null,
+            dailyHistory: []
+        }).save();
+    }
+    return doc;
+};
+
+const loadFullSnapshot = async () => {
+    if (!isDbConnected()) {
+        return {
+            courts: ensureDefaultCourts(memoryState.courts),
+            rawPollsByCourt: memoryState.pollsByCourt,
+            dailyHistory: memoryState.dailyHistory
+        };
+    }
+
+    const mainDoc = await getOrCreateMainDoc();
+    const courts = ensureDefaultCourts(mainDoc.courts);
+    const keys = courts.map((c) => configKeyForCourt(c.id));
+    const docs = await LivePoll.find({ configKey: { $in: keys } });
+    const docsByKey = new Map(docs.map((d) => [d.configKey, d]));
+
+    const rawPollsByCourt = {};
+    courts.forEach((court) => {
+        const doc = docsByKey.get(configKeyForCourt(court.id));
+        rawPollsByCourt[court.id] = doc?.activePoll ? (doc.activePoll.toObject ? doc.activePoll.toObject() : doc.activePoll) : null;
+    });
+
+    const dailyHistory = Array.isArray(mainDoc.dailyHistory)
+        ? mainDoc.dailyHistory.map((h) => (h.toObject ? h.toObject() : h))
+        : [];
+
+    memoryState = {
+        courts,
+        pollsByCourt: rawPollsByCourt,
+        dailyHistory
+    };
+
+    return memoryState;
+};
+
+const broadcastAllState = async (snapshotOverride = null) => {
+    const snapshot = snapshotOverride || await loadFullSnapshot();
+    const baseState = serializeMultiCourtState(snapshot, 'cancha-1');
+
     sseClients.forEach((clientRes) => {
         try {
-            clientRes.write(message);
+            const clientCourt = normalizeCourtId(clientRes._courtId || 'cancha-1');
+            const clientPayload = JSON.stringify({
+                ...baseState,
+                courtId: clientCourt,
+                activePoll: baseState.pollsByCourt[clientCourt] || null
+            });
+            clientRes.write(`event: poll_update\ndata: ${clientPayload}\n\n`);
         } catch (err) {
             sseClients.delete(clientRes);
         }
@@ -126,35 +267,23 @@ setInterval(() => {
     });
 }, 20000);
 
-const getOrCreateDoc = async () => {
-    if (!isDbConnected()) {
-        return memoryPollDoc;
-    }
-    let doc = await LivePoll.findOne({ configKey: 'main_poll' });
-    if (!doc) {
-        doc = await new LivePoll({
-            configKey: 'main_poll',
-            activePoll: null,
-            dailyHistory: []
-        }).save();
-    }
-    memoryPollDoc = doc.toObject ? doc.toObject() : doc;
-    return doc;
-};
-
-// 1. OBTENER ESTADO ACTUAL DE ENCUESTA E HISTORIAL (Público)
+// 1. OBTENER ESTADO ACTUAL (Multi-cancha, retrocompatible con ?cancha=)
 router.get('/', async (req, res) => {
+    const requestedCourt = normalizeCourtId(req.query.cancha || req.query.court || 'cancha-1');
     try {
-        const doc = await getOrCreateDoc();
-        res.json(serializePollState(doc));
+        const snapshot = await loadFullSnapshot();
+        res.json(serializeMultiCourtState(snapshot, requestedCourt));
     } catch (error) {
         console.error('Error al obtener live-poll:', error);
-        res.json(serializePollState(memoryPollDoc));
+        res.json(serializeMultiCourtState(memoryState, requestedCourt));
     }
 });
 
-// 2. STREAM SSE EN TIEMPO REAL (OBS Overlay + Público + Operadores)
+// 2. STREAM SSE EN TIEMPO REAL (OBS Overlay por cancha + Público + Operadores)
 router.get('/stream', async (req, res) => {
+    const requestedCourt = normalizeCourtId(req.query.cancha || req.query.court || 'cancha-1');
+    res._courtId = requestedCourt;
+
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -166,11 +295,11 @@ router.get('/stream', async (req, res) => {
     sseClients.add(res);
 
     try {
-        const doc = await getOrCreateDoc();
-        const initialPayload = JSON.stringify(serializePollState(doc));
+        const snapshot = await loadFullSnapshot();
+        const initialPayload = JSON.stringify(serializeMultiCourtState(snapshot, requestedCourt));
         res.write(`event: poll_update\ndata: ${initialPayload}\n\n`);
     } catch (err) {
-        const fallbackPayload = JSON.stringify(serializePollState(memoryPollDoc));
+        const fallbackPayload = JSON.stringify(serializeMultiCourtState(memoryState, requestedCourt));
         res.write(`event: poll_update\ndata: ${fallbackPayload}\n\n`);
     }
 
@@ -179,7 +308,7 @@ router.get('/stream', async (req, res) => {
     });
 });
 
-// 3. REGISTRAR VOTO PÚBLICO
+// 3. REGISTRAR VOTO PÚBLICO (aislado por cancha / pollId)
 router.post('/vote', async (req, res) => {
     try {
         const ip = getClientIp(req);
@@ -187,7 +316,7 @@ router.post('/vote', async (req, res) => {
             return res.status(429).json({ error: 'Demasiadas solicitudes. Esperá unos segundos.' });
         }
 
-        const { pollId, optionId, voterId } = req.body || {};
+        const { courtId: rawCourtId, pollId, optionId, voterId } = req.body || {};
         const cleanPollId = String(pollId || '').trim();
         const cleanOptionId = String(optionId || '').trim();
         const cleanVoterId = String(voterId || '').trim();
@@ -196,8 +325,17 @@ router.post('/vote', async (req, res) => {
             return res.status(400).json({ error: 'Datos de voto incompletos.' });
         }
 
+        let targetCourtId = rawCourtId ? normalizeCourtId(rawCourtId) : null;
+
         if (!isDbConnected()) {
-            const active = memoryPollDoc.activePoll;
+            if (!targetCourtId) {
+                const matched = Object.entries(memoryState.pollsByCourt).find(
+                    ([, poll]) => poll && poll.pollId === cleanPollId
+                );
+                targetCourtId = matched ? matched[0] : 'cancha-1';
+            }
+
+            const active = memoryState.pollsByCourt[targetCourtId];
             if (!active || active.pollId !== cleanPollId) {
                 return res.status(409).json({ error: 'Esta encuesta ya finalizó o cambió.' });
             }
@@ -216,15 +354,21 @@ router.post('/vote', async (req, res) => {
             active.voterIds.push(cleanVoterId);
             active.updatedAt = new Date();
 
-            broadcastPollState(memoryPollDoc);
+            await broadcastAllState(memoryState);
             return res.json({
                 message: `¡Voto registrado para ${option.label}!`,
-                state: serializePollState(memoryPollDoc)
+                state: serializeMultiCourtState(memoryState, targetCourtId)
             });
         }
 
-        const currentDoc = await getOrCreateDoc();
-        const active = currentDoc.activePoll;
+        if (!targetCourtId) {
+            const matchedDoc = await LivePoll.findOne({ 'activePoll.pollId': cleanPollId });
+            targetCourtId = matchedDoc ? normalizeCourtId(matchedDoc.courtId || 'cancha-1') : 'cancha-1';
+        }
+
+        const targetConfigKey = configKeyForCourt(targetCourtId);
+        const currentDoc = await LivePoll.findOne({ configKey: targetConfigKey });
+        const active = currentDoc?.activePoll;
         if (!active || active.pollId !== cleanPollId) {
             return res.status(409).json({ error: 'Esta encuesta ya finalizó o fue reemplazada.' });
         }
@@ -237,7 +381,7 @@ router.post('/vote', async (req, res) => {
 
         const updatedDoc = await LivePoll.findOneAndUpdate(
             {
-                configKey: 'main_poll',
+                configKey: targetConfigKey,
                 'activePoll.pollId': cleanPollId,
                 'activePoll.status': 'open',
                 'activePoll.voterIds': { $ne: cleanVoterId },
@@ -255,13 +399,13 @@ router.post('/vote', async (req, res) => {
             return res.status(409).json({ error: 'No se pudo registrar el voto (encuesta cerrada o voto ya enviado).' });
         }
 
-        memoryPollDoc = updatedDoc.toObject();
+        const snapshot = await loadFullSnapshot();
         const chosen = updatedDoc.activePoll.options.find((o) => o.id === cleanOptionId);
-        broadcastPollState(updatedDoc);
+        await broadcastAllState(snapshot);
 
         return res.json({
             message: `¡Voto registrado para ${chosen?.label || 'tu elegido'}!`,
-            state: serializePollState(updatedDoc)
+            state: serializeMultiCourtState(snapshot, targetCourtId)
         });
     } catch (error) {
         console.error('Error al votar en live-poll:', error);
@@ -269,10 +413,11 @@ router.post('/vote', async (req, res) => {
     }
 });
 
-// 4. CREAR / REEMPLAZAR ENCUESTA ACTIVA (Solo Operador / Admin)
+// 4. CREAR / REEMPLAZAR ENCUESTA ACTIVA EN UNA CANCHA (Solo Operador / Admin)
 router.post('/create', isPollOperator, async (req, res) => {
     try {
-        const { question, matchLabel, players, autoOpen } = req.body || {};
+        const { courtId: rawCourtId, question, matchLabel, players, autoOpen } = req.body || {};
+        const targetCourtId = normalizeCourtId(rawCourtId || req.query.cancha || 'cancha-1');
         const cleanQuestion = String(question || '').trim() || '¿Quién crees que es el jugador del partido?';
         const cleanMatchLabel = String(matchLabel || '').trim();
 
@@ -286,12 +431,13 @@ router.post('/create', isPollOperator, async (req, res) => {
             return res.status(400).json({ error: 'Debes completar los 4 nombres de jugadores para crear la encuesta.' });
         }
 
+        const now = Date.now();
         const newPoll = {
-            pollId: `poll_${Date.now()}`,
+            pollId: `poll_${targetCourtId}_${now}`,
             question: cleanQuestion,
             matchLabel: cleanMatchLabel,
             options: cleanPlayers.map((label, idx) => ({
-                id: `opt_${idx + 1}_${Date.now()}`,
+                id: `opt_${idx + 1}_${now}`,
                 index: idx + 1,
                 label,
                 votes: 0
@@ -305,34 +451,80 @@ router.post('/create', isPollOperator, async (req, res) => {
         };
 
         if (!isDbConnected()) {
-            memoryPollDoc.activePoll = newPoll;
-            broadcastPollState(memoryPollDoc);
-            return res.json({ message: 'Encuesta creada.', state: serializePollState(memoryPollDoc) });
+            const courts = ensureDefaultCourts(memoryState.courts);
+            if (!courts.some((c) => c.id === targetCourtId)) {
+                courts.push({ id: targetCourtId, name: targetCourtId.replace('-', ' ').replace(/\b\w/g, (l) => l.toUpperCase()) });
+            }
+            memoryState.courts = courts;
+            memoryState.pollsByCourt[targetCourtId] = newPoll;
+            await broadcastAllState(memoryState);
+            return res.json({ message: 'Encuesta creada.', state: serializeMultiCourtState(memoryState, targetCourtId) });
         }
 
-        const updatedDoc = await LivePoll.findOneAndUpdate(
-            { configKey: 'main_poll' },
-            { $set: { activePoll: newPoll } },
+        const mainDoc = await getOrCreateMainDoc();
+        const courts = ensureDefaultCourts(mainDoc.courts);
+        let courtMeta = courts.find((c) => c.id === targetCourtId);
+        if (!courtMeta) {
+            courtMeta = { id: targetCourtId, name: targetCourtId.replace('-', ' ').replace(/\b\w/g, (l) => l.toUpperCase()) };
+            mainDoc.courts = [...courts, courtMeta];
+            mainDoc.markModified('courts');
+            await mainDoc.save();
+        }
+
+        const targetConfigKey = configKeyForCourt(targetCourtId);
+        await LivePoll.findOneAndUpdate(
+            { configKey: targetConfigKey },
+            {
+                $set: {
+                    courtId: targetCourtId,
+                    courtName: courtMeta.name,
+                    activePoll: newPoll
+                }
+            },
             { new: true, upsert: true }
         );
 
-        memoryPollDoc = updatedDoc.toObject();
-        broadcastPollState(updatedDoc);
-        res.json({ message: 'Encuesta creada.', state: serializePollState(updatedDoc) });
+        const snapshot = await loadFullSnapshot();
+        await broadcastAllState(snapshot);
+        res.json({ message: 'Encuesta creada.', state: serializeMultiCourtState(snapshot, targetCourtId) });
     } catch (error) {
         console.error('Error al crear encuesta en vivo:', error);
         res.status(500).json({ error: 'No se pudo crear la encuesta.' });
     }
 });
 
-// 5. CONTROLAR ESTADOS EN TIEMPO REAL (Abrir, Pausar, Overlay ON/OFF, Mostrar Resultados)
+// 5. CONTROLAR ESTADOS EN TIEMPO REAL POR CANCHA (Abrir, Pausar, Overlay ON/OFF, Mostrar Resultados)
 router.put('/control', isPollOperator, async (req, res) => {
     try {
-        const { status, showOverlay, showResults, question, matchLabel, playerLabels } = req.body || {};
-        const doc = await getOrCreateDoc();
+        const { courtId: rawCourtId, status, showOverlay, showResults, question, matchLabel, playerLabels } = req.body || {};
+        const targetCourtId = normalizeCourtId(rawCourtId || req.query.cancha || 'cancha-1');
 
+        if (!isDbConnected()) {
+            const active = memoryState.pollsByCourt[targetCourtId];
+            if (!active) {
+                return res.status(404).json({ error: 'No hay ninguna encuesta activa cargada en esta cancha.' });
+            }
+            if (status && ['draft', 'open', 'closed'].includes(status)) active.status = status;
+            if (typeof showOverlay === 'boolean') active.showOverlay = showOverlay;
+            if (typeof showResults === 'boolean') active.showResults = showResults;
+            if (typeof question === 'string' && question.trim()) active.question = question.trim();
+            if (typeof matchLabel === 'string') active.matchLabel = matchLabel.trim();
+            if (Array.isArray(playerLabels) && playerLabels.length === 4) {
+                active.options = active.options.map((opt, idx) => ({
+                    id: opt.id,
+                    index: opt.index || idx + 1,
+                    label: String(playerLabels[idx] || '').trim() || opt.label,
+                    votes: Number(opt.votes) || 0
+                }));
+            }
+            active.updatedAt = new Date();
+            await broadcastAllState(memoryState);
+            return res.json({ state: serializeMultiCourtState(memoryState, targetCourtId) });
+        }
+
+        const doc = await getOrCreateCourtDoc(targetCourtId);
         if (!doc.activePoll) {
-            return res.status(404).json({ error: 'No hay ninguna encuesta activa cargada.' });
+            return res.status(404).json({ error: 'No hay ninguna encuesta activa cargada en esta cancha.' });
         }
 
         if (status && ['draft', 'open', 'closed'].includes(status)) {
@@ -360,33 +552,38 @@ router.put('/control', isPollOperator, async (req, res) => {
         }
         doc.activePoll.updatedAt = new Date();
 
-        if (!isDbConnected()) {
-            broadcastPollState(doc);
-            return res.json({ state: serializePollState(doc) });
-        }
-
         doc.markModified('activePoll');
         await doc.save();
-        memoryPollDoc = doc.toObject();
-        broadcastPollState(doc);
-        res.json({ state: serializePollState(doc) });
+
+        const snapshot = await loadFullSnapshot();
+        await broadcastAllState(snapshot);
+        res.json({ state: serializeMultiCourtState(snapshot, targetCourtId) });
     } catch (error) {
         console.error('Error al controlar live-poll:', error);
         res.status(500).json({ error: 'Error al actualizar estado de la encuesta.' });
     }
 });
 
-// 6. FINALIZAR Y GUARDAR GANADOR (con soporte para desempate manual)
+// 6. FINALIZAR Y GUARDAR GANADOR EN HISTORIAL DEL DÍA (con soporte desempate manual)
 router.post('/finalize', isPollOperator, async (req, res) => {
     try {
-        const { winnerOptionId } = req.body || {};
-        const doc = await getOrCreateDoc();
+        const { courtId: rawCourtId, winnerOptionId } = req.body || {};
+        const targetCourtId = normalizeCourtId(rawCourtId || req.query.cancha || 'cancha-1');
 
-        if (!doc.activePoll) {
-            return res.status(404).json({ error: 'No hay ninguna encuesta activa para finalizar.' });
+        const mainDoc = isDbConnected() ? await getOrCreateMainDoc() : null;
+        const courtsList = ensureDefaultCourts(isDbConnected() ? mainDoc.courts : memoryState.courts);
+        const courtMeta = courtsList.find((c) => c.id === targetCourtId) || { id: targetCourtId, name: targetCourtId };
+
+        const courtDoc = isDbConnected()
+            ? (targetCourtId === 'cancha-1' ? mainDoc : await getOrCreateCourtDoc(targetCourtId, courtMeta.name))
+            : null;
+
+        const active = isDbConnected() ? courtDoc.activePoll : memoryState.pollsByCourt[targetCourtId];
+        if (!active) {
+            return res.status(404).json({ error: 'No hay ninguna encuesta activa para finalizar en esta cancha.' });
         }
 
-        const options = Array.isArray(doc.activePoll.options) ? doc.activePoll.options : [];
+        const options = Array.isArray(active.options) ? active.options : [];
         if (options.length === 0) {
             return res.status(400).json({ error: 'La encuesta no tiene opciones.' });
         }
@@ -405,17 +602,27 @@ router.post('/finalize', isPollOperator, async (req, res) => {
             }
             manualTieBreak = topOptions.length > 1;
         } else if (topOptions.length > 1) {
-            // Cerrar votación pero exigir selección manual de ganador
-            doc.activePoll.status = 'closed';
-            doc.activePoll.updatedAt = new Date();
+            active.status = 'closed';
+            active.updatedAt = new Date();
 
             if (isDbConnected()) {
-                doc.markModified('activePoll');
-                await doc.save();
-                memoryPollDoc = doc.toObject();
+                courtDoc.markModified('activePoll');
+                await courtDoc.save();
+                const snapshot = await loadFullSnapshot();
+                await broadcastAllState(snapshot);
+                return res.status(409).json({
+                    requiresTieBreak: true,
+                    message: 'Hay empate en el primer puesto. Seleccioná manualmente al ganador para guardar.',
+                    tiedOptions: topOptions.map((o) => ({
+                        id: o.id,
+                        label: o.label,
+                        votes: Number(o.votes) || 0
+                    })),
+                    state: serializeMultiCourtState(snapshot, targetCourtId)
+                });
             }
-            broadcastPollState(doc);
 
+            await broadcastAllState(memoryState);
             return res.status(409).json({
                 requiresTieBreak: true,
                 message: 'Hay empate en el primer puesto. Seleccioná manualmente al ganador para guardar.',
@@ -424,7 +631,7 @@ router.post('/finalize', isPollOperator, async (req, res) => {
                     label: o.label,
                     votes: Number(o.votes) || 0
                 })),
-                state: serializePollState(doc)
+                state: serializeMultiCourtState(memoryState, targetCourtId)
             });
         } else {
             selectedWinner = topOptions[0];
@@ -432,9 +639,11 @@ router.post('/finalize', isPollOperator, async (req, res) => {
 
         const winnerRecord = {
             id: `win_${Date.now()}`,
-            pollId: doc.activePoll.pollId,
-            question: doc.activePoll.question,
-            matchLabel: doc.activePoll.matchLabel || '',
+            pollId: active.pollId,
+            courtId: courtMeta.id,
+            courtName: courtMeta.name,
+            question: active.question,
+            matchLabel: active.matchLabel || '',
             winnerOptionId: selectedWinner.id,
             winnerLabel: selectedWinner.label,
             winnerVotes: Number(selectedWinner.votes) || 0,
@@ -453,31 +662,40 @@ router.post('/finalize', isPollOperator, async (req, res) => {
             finishedAt: new Date()
         };
 
-        if (!Array.isArray(doc.dailyHistory)) {
-            doc.dailyHistory = [];
-        }
-        doc.dailyHistory.unshift(winnerRecord);
-        doc.activePoll = null;
-
         if (!isDbConnected()) {
-            broadcastPollState(doc);
+            if (!Array.isArray(memoryState.dailyHistory)) memoryState.dailyHistory = [];
+            memoryState.dailyHistory.unshift(winnerRecord);
+            memoryState.pollsByCourt[targetCourtId] = null;
+            await broadcastAllState(memoryState);
             return res.json({
-                message: `Ganador guardado: ${winnerRecord.winnerLabel}`,
+                message: `Ganador guardado (${courtMeta.name}): ${winnerRecord.winnerLabel}`,
                 winnerRecord,
-                state: serializePollState(doc)
+                state: serializeMultiCourtState(memoryState, targetCourtId)
             });
         }
 
-        doc.markModified('dailyHistory');
-        doc.markModified('activePoll');
-        await doc.save();
-        memoryPollDoc = doc.toObject();
-        broadcastPollState(doc);
+        if (!Array.isArray(mainDoc.dailyHistory)) mainDoc.dailyHistory = [];
+        mainDoc.dailyHistory.unshift(winnerRecord);
+        mainDoc.markModified('dailyHistory');
+
+        if (targetCourtId === 'cancha-1') {
+            mainDoc.activePoll = null;
+            mainDoc.markModified('activePoll');
+            await mainDoc.save();
+        } else {
+            await mainDoc.save();
+            courtDoc.activePoll = null;
+            courtDoc.markModified('activePoll');
+            await courtDoc.save();
+        }
+
+        const snapshot = await loadFullSnapshot();
+        await broadcastAllState(snapshot);
 
         res.json({
-            message: `Ganador guardado: ${winnerRecord.winnerLabel}`,
+            message: `Ganador guardado (${courtMeta.name}): ${winnerRecord.winnerLabel}`,
             winnerRecord,
-            state: serializePollState(doc)
+            state: serializeMultiCourtState(snapshot, targetCourtId)
         });
     } catch (error) {
         console.error('Error al finalizar encuesta:', error);
@@ -485,13 +703,122 @@ router.post('/finalize', isPollOperator, async (req, res) => {
     }
 });
 
-// 7. LIMPIAR HISTORIAL DEL DÍA (Solo Operador / Admin)
+// 7. GESTIONAR CANCHAS (Agregar Cancha 3+ o renombrar canchas existentes)
+router.post('/courts', isPollOperator, async (req, res) => {
+    try {
+        const { courtId: rawCourtId, name } = req.body || {};
+        const cleanName = String(name || '').trim();
+
+        if (!isDbConnected()) {
+            const courts = ensureDefaultCourts(memoryState.courts);
+            if (rawCourtId) {
+                const normId = normalizeCourtId(rawCourtId);
+                const idx = courts.findIndex((c) => c.id === normId);
+                if (idx === -1) return res.status(404).json({ error: 'Cancha no encontrada.' });
+                if (!cleanName) return res.status(400).json({ error: 'Ingresa un nombre válido para la cancha.' });
+                courts[idx] = { ...courts[idx], name: cleanName };
+                memoryState.courts = courts;
+                await broadcastAllState(memoryState);
+                return res.json({ message: 'Nombre de cancha actualizado.', courtId: normId, state: serializeMultiCourtState(memoryState, normId) });
+            }
+
+            if (courts.length >= MAX_COURTS) {
+                return res.status(400).json({ error: `Máximo de ${MAX_COURTS} canchas simultáneas alcanzado.` });
+            }
+            let nextNum = courts.length + 1;
+            let nextId = `cancha-${nextNum}`;
+            while (courts.some((c) => c.id === nextId)) {
+                nextNum += 1;
+                nextId = `cancha-${nextNum}`;
+            }
+            const newCourt = { id: nextId, name: cleanName || `Cancha ${nextNum}` };
+            memoryState.courts = [...courts, newCourt];
+            memoryState.pollsByCourt[nextId] = null;
+            await broadcastAllState(memoryState);
+            return res.json({ message: `${newCourt.name} agregada.`, courtId: nextId, state: serializeMultiCourtState(memoryState, nextId) });
+        }
+
+        const mainDoc = await getOrCreateMainDoc();
+        const courts = ensureDefaultCourts(mainDoc.courts);
+
+        if (rawCourtId) {
+            const normId = normalizeCourtId(rawCourtId);
+            const idx = courts.findIndex((c) => c.id === normId);
+            if (idx === -1) return res.status(404).json({ error: 'Cancha no encontrada.' });
+            if (!cleanName) return res.status(400).json({ error: 'Ingresa un nombre válido para la cancha.' });
+            courts[idx] = { ...courts[idx], name: cleanName };
+            mainDoc.courts = courts;
+            mainDoc.markModified('courts');
+            await mainDoc.save();
+            if (normId !== 'cancha-1') {
+                await LivePoll.updateOne({ configKey: configKeyForCourt(normId) }, { $set: { courtName: cleanName } });
+            }
+            const snapshot = await loadFullSnapshot();
+            await broadcastAllState(snapshot);
+            return res.json({ message: 'Nombre de cancha actualizado.', courtId: normId, state: serializeMultiCourtState(snapshot, normId) });
+        }
+
+        if (courts.length >= MAX_COURTS) {
+            return res.status(400).json({ error: `Máximo de ${MAX_COURTS} canchas simultáneas alcanzado.` });
+        }
+        let nextNum = courts.length + 1;
+        let nextId = `cancha-${nextNum}`;
+        while (courts.some((c) => c.id === nextId)) {
+            nextNum += 1;
+            nextId = `cancha-${nextNum}`;
+        }
+        const newCourt = { id: nextId, name: cleanName || `Cancha ${nextNum}` };
+        mainDoc.courts = [...courts, newCourt];
+        mainDoc.markModified('courts');
+        await mainDoc.save();
+        await getOrCreateCourtDoc(nextId, newCourt.name);
+
+        const snapshot = await loadFullSnapshot();
+        await broadcastAllState(snapshot);
+        res.json({ message: `${newCourt.name} agregada.`, courtId: nextId, state: serializeMultiCourtState(snapshot, nextId) });
+    } catch (error) {
+        console.error('Error al gestionar canchas:', error);
+        res.status(500).json({ error: 'No se pudo actualizar la cancha.' });
+    }
+});
+
+// 8. ELIMINAR CANCHA EXTRA (Cancha 3+, mantiene Cancha 1 y Cancha 2 siempre disponibles)
+router.delete('/courts/:courtId', isPollOperator, async (req, res) => {
+    try {
+        const targetCourtId = normalizeCourtId(req.params.courtId);
+        if (targetCourtId === 'cancha-1' || targetCourtId === 'cancha-2') {
+            return res.status(400).json({ error: 'Cancha 1 y Cancha 2 son fijas y no se pueden eliminar.' });
+        }
+
+        if (!isDbConnected()) {
+            memoryState.courts = ensureDefaultCourts(memoryState.courts).filter((c) => c.id !== targetCourtId);
+            delete memoryState.pollsByCourt[targetCourtId];
+            await broadcastAllState(memoryState);
+            return res.json({ message: 'Cancha eliminada.', state: serializeMultiCourtState(memoryState, 'cancha-1') });
+        }
+
+        const mainDoc = await getOrCreateMainDoc();
+        mainDoc.courts = ensureDefaultCourts(mainDoc.courts).filter((c) => c.id !== targetCourtId);
+        mainDoc.markModified('courts');
+        await mainDoc.save();
+        await LivePoll.deleteOne({ configKey: configKeyForCourt(targetCourtId) });
+
+        const snapshot = await loadFullSnapshot();
+        await broadcastAllState(snapshot);
+        res.json({ message: 'Cancha eliminada.', state: serializeMultiCourtState(snapshot, 'cancha-1') });
+    } catch (error) {
+        console.error('Error al eliminar cancha:', error);
+        res.status(500).json({ error: 'No se pudo eliminar la cancha.' });
+    }
+});
+
+// 9. LIMPIAR HISTORIAL DEL DÍA (Solo Operador / Admin)
 router.delete('/history', isPollOperator, async (req, res) => {
     try {
         if (!isDbConnected()) {
-            memoryPollDoc.dailyHistory = [];
-            broadcastPollState(memoryPollDoc);
-            return res.json({ message: 'Historial del día limpiado.', state: serializePollState(memoryPollDoc) });
+            memoryState.dailyHistory = [];
+            await broadcastAllState(memoryState);
+            return res.json({ message: 'Historial del día limpiado.', state: serializeMultiCourtState(memoryState, 'cancha-1') });
         }
 
         const updatedDoc = await LivePoll.findOneAndUpdate(
@@ -500,9 +827,10 @@ router.delete('/history', isPollOperator, async (req, res) => {
             { new: true, upsert: true }
         );
 
-        memoryPollDoc = updatedDoc.toObject();
-        broadcastPollState(updatedDoc);
-        res.json({ message: 'Historial del día limpiado.', state: serializePollState(updatedDoc) });
+        const snapshot = await loadFullSnapshot();
+        snapshot.dailyHistory = updatedDoc.dailyHistory || [];
+        await broadcastAllState(snapshot);
+        res.json({ message: 'Historial del día limpiado.', state: serializeMultiCourtState(snapshot, 'cancha-1') });
     } catch (error) {
         console.error('Error al limpiar historial:', error);
         res.status(500).json({ error: 'No se pudo limpiar el historial.' });

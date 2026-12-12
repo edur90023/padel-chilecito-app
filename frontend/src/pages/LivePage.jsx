@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import axios from '../api/axiosConfig';
 import {
     useLivePoll,
+    normalizeCourtId,
     getOrCreateVoterId,
     getVotedOptionForPoll,
     saveVotedOptionForPoll
@@ -36,8 +37,10 @@ const getEmbedUrl = (url) => {
 function LivePage() {
     const [searchParams, setSearchParams] = useSearchParams();
     const initialTabParam = searchParams.get('tab');
+    const urlCourtParam = searchParams.get('cancha') || searchParams.get('court') || '';
+
     const [activeSection, setActiveSection] = useState(
-        initialTabParam === 'encuesta' || initialTabParam === 'poll' ? 'encuesta' : 'streams'
+        initialTabParam === 'encuesta' || initialTabParam === 'poll' || urlCourtParam ? 'encuesta' : 'streams'
     );
 
     const [streamConfig, setStreamConfig] = useState({ isEnabled: false, streamUrl: '', streams: [] });
@@ -45,29 +48,66 @@ function LivePage() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
 
-    // Estado en tiempo real de la Encuesta en Vivo
-    const { activePoll, dailyHistory, loading: pollLoading, setPollState } = useLivePoll();
+    // Estado en tiempo real multi-cancha de Encuestas en Vivo
+    const { courts, pollsByCourt, dailyHistory, loading: pollLoading, setPollState } = useLivePoll();
     const [votedOptionId, setVotedOptionId] = useState(null);
     const [votingOptionId, setVotingOptionId] = useState(null);
     const [voteFeedback, setVoteFeedback] = useState({ type: '', text: '' });
 
     useEffect(() => {
         const tabParam = searchParams.get('tab');
-        if (tabParam === 'encuesta' || tabParam === 'poll') {
+        const hasCourt = Boolean(searchParams.get('cancha') || searchParams.get('court'));
+        if (tabParam === 'encuesta' || tabParam === 'poll' || hasCourt) {
             setActiveSection('encuesta');
         } else if (tabParam === 'transmisiones' || tabParam === 'streams') {
             setActiveSection('streams');
         }
     }, [searchParams]);
 
+    // Canchas con encuesta visible (no borrador) o abierta en este momento
+    const visibleCourts = useMemo(() => {
+        return (courts || []).filter((court) => {
+            const p = pollsByCourt?.[court.id];
+            return p && p.status !== 'draft';
+        });
+    }, [courts, pollsByCourt]);
+
+    const openCourts = useMemo(() => {
+        return visibleCourts.filter((court) => pollsByCourt?.[court.id]?.status === 'open');
+    }, [visibleCourts, pollsByCourt]);
+
+    // Determinar cancha seleccionada: parámetro URL -> primera abierta -> primera visible -> cancha-1
+    const selectedCourtId = useMemo(() => {
+        if (urlCourtParam) {
+            return normalizeCourtId(urlCourtParam);
+        }
+        if (openCourts.length > 0) {
+            return openCourts[0].id;
+        }
+        if (visibleCourts.length > 0) {
+            return visibleCourts[0].id;
+        }
+        return courts?.[0]?.id || 'cancha-1';
+    }, [urlCourtParam, openCourts, visibleCourts, courts]);
+
+    const selectedCourtMeta = useMemo(() => {
+        return (courts || []).find((c) => c.id === selectedCourtId) || {
+            id: selectedCourtId,
+            name: selectedCourtId === 'cancha-2' ? 'Cancha 2' : 'Cancha 1'
+        };
+    }, [courts, selectedCourtId]);
+
+    const selectedPoll = pollsByCourt?.[selectedCourtId] || null;
+
     useEffect(() => {
-        if (activePoll?.pollId) {
-            setVotedOptionId(getVotedOptionForPoll(activePoll.pollId));
+        if (selectedPoll?.pollId) {
+            setVotedOptionId(getVotedOptionForPoll(selectedPoll.pollId));
             setVoteFeedback({ type: '', text: '' });
         } else {
             setVotedOptionId(null);
+            setVoteFeedback({ type: '', text: '' });
         }
-    }, [activePoll?.pollId]);
+    }, [selectedPoll?.pollId, selectedCourtId]);
 
     useEffect(() => {
         const fetchSettings = async () => {
@@ -117,14 +157,15 @@ function LivePage() {
     const activeStream = allStreams.find(s => s.id === selectedStreamId) || allStreams[0];
     const embedUrl = activeStream ? getEmbedUrl(activeStream.url) : null;
     const isLiveActive = Boolean(streamConfig.isEnabled) && allStreams.length > 0 && embedUrl;
+    const hasAnyOpenPoll = openCourts.length > 0;
 
-    // Si no hay transmisión activa pero sí hay encuesta abierta (y el usuario no pidió explícitamente streams), mostrar encuesta
+    // Si no hay transmisión activa pero sí hay al menos una encuesta abierta (y el usuario no pidió explícitamente streams), mostrar encuesta
     useEffect(() => {
         const tabParam = searchParams.get('tab');
-        if (!loading && !tabParam && !isLiveActive && activePoll?.status === 'open') {
+        if (!loading && !tabParam && !isLiveActive && hasAnyOpenPoll) {
             setActiveSection('encuesta');
         }
-    }, [loading, isLiveActive, activePoll?.status, searchParams]);
+    }, [loading, isLiveActive, hasAnyOpenPoll, searchParams]);
 
     const handleSwitchTab = (tab) => {
         setActiveSection(tab);
@@ -133,23 +174,34 @@ function LivePage() {
             nextParams.set('tab', 'encuesta');
         } else {
             nextParams.delete('tab');
+            nextParams.delete('cancha');
+            nextParams.delete('court');
         }
         setSearchParams(nextParams, { replace: true });
     };
 
+    const handleSelectCourt = (courtId) => {
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.set('tab', 'encuesta');
+        nextParams.set('cancha', courtId);
+        nextParams.delete('court');
+        setSearchParams(nextParams, { replace: true });
+    };
+
     const handleCastVote = async (option) => {
-        if (!activePoll || activePoll.status !== 'open' || votedOptionId || votingOptionId) return;
+        if (!selectedPoll || selectedPoll.status !== 'open' || votedOptionId || votingOptionId) return;
         const voterId = getOrCreateVoterId();
         setVotingOptionId(option.id);
         setVoteFeedback({ type: '', text: '' });
 
         try {
             const response = await axios.post('/live-poll/vote', {
-                pollId: activePoll.pollId,
+                courtId: selectedCourtId,
+                pollId: selectedPoll.pollId,
                 optionId: option.id,
                 voterId
             });
-            saveVotedOptionForPoll(activePoll.pollId, option.id);
+            saveVotedOptionForPoll(selectedPoll.pollId, option.id);
             setVotedOptionId(option.id);
             if (response.data?.state) {
                 setPollState(response.data.state);
@@ -161,7 +213,7 @@ function LivePage() {
         } catch (err) {
             const msg = err.response?.data?.error || 'No se pudo registrar tu voto.';
             if (err.response?.status === 409 && msg.toLowerCase().includes('ya registraste')) {
-                saveVotedOptionForPoll(activePoll.pollId, option.id);
+                saveVotedOptionForPoll(selectedPoll.pollId, option.id);
                 setVotedOptionId(option.id);
             }
             setVoteFeedback({ type: 'error', text: msg });
@@ -185,10 +237,11 @@ function LivePage() {
     const youtubeChannelId = "UCOrUJEn3xTYaWQJMjNtKJEA";
     const subscribeUrl = `https://www.youtube.com/channel/${youtubeChannelId}?sub_confirmation=1`;
 
-    const isPollVisible = Boolean(activePoll && activePoll.status !== 'draft');
-    const isPollOpen = activePoll?.status === 'open';
+    const isPollVisible = Boolean(selectedPoll && selectedPoll.status !== 'draft');
+    const isPollOpen = selectedPoll?.status === 'open';
     const hasAlreadyVoted = Boolean(votedOptionId);
-    const shouldRevealPercentages = Boolean(activePoll && (hasAlreadyVoted || activePoll.showResults || activePoll.status === 'closed'));
+    const shouldRevealPercentages = Boolean(selectedPoll && (hasAlreadyVoted || selectedPoll.showResults || selectedPoll.status === 'closed'));
+    const showCourtSwitcher = visibleCourts.length > 1 || (Boolean(urlCourtParam) && visibleCourts.some((c) => c.id !== selectedCourtId));
 
     return (
         <div className="max-w-5xl mx-auto px-4 py-4 sm:py-8 animate-fade-in">
@@ -244,7 +297,7 @@ function LivePage() {
                                 : 'text-slate-300 hover:text-white hover:bg-white/5'
                         }`}
                     >
-                        {isPollOpen && (
+                        {hasAnyOpenPoll && (
                             <span className={`w-2 h-2 rounded-full ${activeSection === 'encuesta' ? 'bg-slate-950' : 'bg-lime-400 animate-pulse'}`} />
                         )}
                         <i className="fas fa-poll"></i>
@@ -274,7 +327,7 @@ function LivePage() {
                                     </div>
                                 </div>
                                 <div className="flex items-center gap-2 text-xs text-gray-400 self-end sm:self-center">
-                                    {isPollOpen && (
+                                    {hasAnyOpenPoll && (
                                         <button
                                             type="button"
                                             onClick={() => handleSwitchTab('encuesta')}
@@ -383,9 +436,60 @@ function LivePage() {
                 )
             )}
 
-            {/* PESTAÑA 2: ENCUESTA EN VIVO */}
+            {/* PESTAÑA 2: ENCUESTA EN VIVO (Multi-Cancha) */}
             {activeSection === 'encuesta' && (
                 <div className="max-w-2xl mx-auto space-y-6 animate-fade-in">
+                    {/* Selector automático cuando hay 2 o más canchas votando en simultáneo */}
+                    {showCourtSwitcher && (
+                        <div className="bg-slate-900/90 border border-white/10 rounded-2xl p-2 grid grid-cols-2 sm:flex sm:flex-wrap gap-2 shadow-lg">
+                            {(visibleCourts.length > 0 ? visibleCourts : courts).map((court) => {
+                                const cPoll = pollsByCourt?.[court.id];
+                                const isSelected = selectedCourtId === court.id;
+                                const isCourtOpen = cPoll?.status === 'open';
+                                const votedInCourt = Boolean(cPoll?.pollId && getVotedOptionForPoll(cPoll.pollId));
+
+                                return (
+                                    <button
+                                        key={court.id}
+                                        type="button"
+                                        onClick={() => handleSelectCourt(court.id)}
+                                        className={`flex-1 min-w-[140px] min-h-[48px] px-3.5 py-2 rounded-xl text-left transition-all border flex items-center justify-between gap-2 ${
+                                            isSelected
+                                                ? 'bg-gradient-to-r from-lime-500 to-emerald-500 text-slate-950 border-lime-300 shadow-md'
+                                                : 'bg-slate-950/75 hover:bg-slate-800 text-slate-200 border-white/10'
+                                        }`}
+                                    >
+                                        <div className="min-w-0">
+                                            <span className="block font-title font-extrabold text-sm leading-tight truncate">
+                                                {court.name}
+                                            </span>
+                                            <span className={`block text-[11px] truncate ${
+                                                isSelected ? 'text-slate-900 font-semibold' : 'text-slate-400'
+                                            }`}>
+                                                {cPoll?.matchLabel || (isCourtOpen ? 'Votación abierta' : cPoll ? 'Cerrada' : 'En espera')}
+                                            </span>
+                                        </div>
+                                        <span className={`text-[11px] font-bold flex-shrink-0 ${
+                                            isSelected
+                                                ? 'text-slate-950'
+                                                : votedInCourt
+                                                    ? 'text-lime-400'
+                                                    : isCourtOpen
+                                                        ? 'text-emerald-400'
+                                                        : 'text-slate-500'
+                                        }`}>
+                                            {votedInCourt ? (
+                                                <i className="fas fa-check-circle" title="Ya votaste aquí"></i>
+                                            ) : isCourtOpen ? (
+                                                'En vivo'
+                                            ) : null}
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
+
                     {pollLoading ? (
                         <div className="flex justify-center py-12">
                             <div className="loading-spinner"></div>
@@ -398,7 +502,7 @@ function LivePage() {
                                 boxShadow: '0 24px 55px -12px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.12)'
                             }}
                         >
-                            {/* Cabecera de la votación con logo del canal */}
+                            {/* Cabecera de la votación con logo del canal y nombre de cancha */}
                             <div className="flex items-center justify-between gap-4 border-b border-white/10 pb-4">
                                 <div className="flex items-center gap-3.5 min-w-0">
                                     <img
@@ -407,14 +511,16 @@ function LivePage() {
                                         className="w-14 h-14 rounded-full object-contain bg-black border border-lime-400/60 p-0.5 flex-shrink-0 shadow-lg"
                                     />
                                     <div className="min-w-0">
-                                        <span className={`text-xs font-extrabold uppercase tracking-wider ${
-                                            isPollOpen ? 'text-lime-400' : 'text-amber-300'
-                                        }`}>
-                                            {isPollOpen ? 'Votación Abierta en Vivo' : 'Votación Cerrada'}
-                                        </span>
-                                        {activePoll.matchLabel && (
-                                            <p className="text-xs sm:text-sm text-slate-300 font-semibold truncate">
-                                                {activePoll.matchLabel}
+                                        <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider">
+                                            <span className={isPollOpen ? 'text-lime-400' : 'text-amber-300'}>
+                                                {isPollOpen ? 'Votación Abierta' : 'Votación Cerrada'}
+                                            </span>
+                                            <span className="text-slate-500" aria-hidden="true">·</span>
+                                            <span className="text-cyan-300 truncate">{selectedCourtMeta.name}</span>
+                                        </div>
+                                        {selectedPoll.matchLabel && (
+                                            <p className="text-xs sm:text-sm text-slate-300 font-semibold truncate mt-0.5">
+                                                {selectedPoll.matchLabel}
                                             </p>
                                         )}
                                     </div>
@@ -422,10 +528,10 @@ function LivePage() {
 
                                 <div className="text-right flex-shrink-0 tabular-nums">
                                     <span className="block font-title font-extrabold text-2xl text-white leading-none">
-                                        {activePoll.totalVotes}
+                                        {selectedPoll.totalVotes}
                                     </span>
                                     <span className="text-[11px] text-slate-400 font-semibold">
-                                        {activePoll.totalVotes === 1 ? 'voto' : 'votos'}
+                                        {selectedPoll.totalVotes === 1 ? 'voto' : 'votos'}
                                     </span>
                                 </div>
                             </div>
@@ -446,7 +552,7 @@ function LivePage() {
                                         textWrap: 'balance'
                                     }}
                                 >
-                                    {activePoll.question}
+                                    {selectedPoll.question}
                                 </h2>
                             </div>
 
@@ -465,12 +571,12 @@ function LivePage() {
 
                             {/* 4 Botones grandes y táctiles con barra de porcentaje 3D */}
                             <div className="space-y-3">
-                                {(activePoll.options || []).map((option, idx) => {
+                                {(selectedPoll.options || []).map((option, idx) => {
                                     const pct = Number(option.percentage) || 0;
                                     const ratio = Math.max(0, Math.min(1, pct / 100));
                                     const isChosen = votedOptionId === option.id;
-                                    const isLeader = (activePoll.leadingIds || []).includes(option.id) && (Number(option.votes) || 0) > 0;
-                                    const highlightWinner = Boolean(activePoll.showResults && isLeader);
+                                    const isLeader = (selectedPoll.leadingIds || []).includes(option.id) && (Number(option.votes) || 0) > 0;
+                                    const highlightWinner = Boolean(selectedPoll.showResults && isLeader);
                                     const canVote = isPollOpen && !hasAlreadyVoted && !votingOptionId;
 
                                     return (
@@ -591,6 +697,11 @@ function LivePage() {
                                 className="w-24 h-24 rounded-full object-contain bg-black border border-lime-400/50 p-1 mx-auto shadow-xl"
                             />
                             <div className="space-y-2">
+                                {urlCourtParam && (
+                                    <p className="text-xs font-extrabold uppercase tracking-widest text-cyan-300">
+                                        {selectedCourtMeta.name}
+                                    </p>
+                                )}
                                 <h2 className="font-title text-2xl sm:text-3xl font-extrabold text-white" style={{ textWrap: 'balance' }}>
                                     La votación para el próximo partido comenzará pronto
                                 </h2>
@@ -598,6 +709,18 @@ function LivePage() {
                                     Mantén esta pantalla abierta: apenas el operador inicie la encuesta, los 4 jugadores aparecerán aquí automáticamente sin recargar la página.
                                 </p>
                             </div>
+                            {openCourts.length > 0 && openCourts[0].id !== selectedCourtId && (
+                                <div className="pt-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => handleSelectCourt(openCourts[0].id)}
+                                        className="inline-flex items-center gap-2 bg-lime-500 hover:bg-lime-400 text-slate-950 font-extrabold py-2.5 px-5 rounded-xl text-sm transition"
+                                    >
+                                        <i className="fas fa-poll"></i>
+                                        <span>Ir a votación abierta en {openCourts[0].name}</span>
+                                    </button>
+                                </div>
+                            )}
                         </div>
                     )}
 
@@ -609,13 +732,14 @@ function LivePage() {
                                 <span>Jugadores destacados de hoy</span>
                             </h3>
                             <div className="space-y-2">
-                                {dailyHistory.slice(0, 5).map((item) => (
+                                {dailyHistory.slice(0, 6).map((item) => (
                                     <div key={item.id} className="flex items-center justify-between gap-3 py-2 border-b border-white/5 last:border-b-0 text-sm">
                                         <div className="min-w-0">
                                             <span className="font-bold text-amber-300 block truncate">{item.winnerLabel}</span>
-                                            {item.matchLabel && (
-                                                <span className="text-xs text-slate-400 block truncate">{item.matchLabel}</span>
-                                            )}
+                                            <span className="text-xs text-slate-400 block truncate">
+                                                {item.courtName || 'Cancha 1'}
+                                                {item.matchLabel ? ` · ${item.matchLabel}` : ''}
+                                            </span>
                                         </div>
                                         <span className="text-xs text-slate-300 tabular-nums flex-shrink-0">
                                             {item.winnerVotes}/{item.totalVotes} votos

@@ -3,36 +3,42 @@ import QRCode from 'qrcode';
 
 const qrCache = new Map();
 
-function LivePollOverlayCard({ poll, compact = false, sweepTrigger = 0 }) {
-    const [qrSrc, setQrSrc] = useState(() => {
-        if (typeof window === 'undefined') return '';
-        const target = `${window.location.origin}/encuesta`;
-        return qrCache.get(target) || '';
-    });
+const getQrTargetUrl = (courtId) => {
+    if (typeof window === 'undefined') return '';
+    const norm = String(courtId || 'cancha-1').trim().toLowerCase();
+    return norm && norm !== 'cancha-1'
+        ? `${window.location.origin}/encuesta?cancha=${encodeURIComponent(norm)}`
+        : `${window.location.origin}/encuesta`;
+};
+
+function LivePollOverlayCard({ poll, courtId, compact = false, sweepTrigger = 0 }) {
+    const resolvedCourtId = courtId || poll?.courtId || 'cancha-1';
+    const targetUrl = getQrTargetUrl(resolvedCourtId);
+
+    const [qrSrc, setQrSrc] = useState(() => (targetUrl ? (qrCache.get(targetUrl) || '') : ''));
 
     useEffect(() => {
-        if (typeof window === 'undefined') return;
-        const target = `${window.location.origin}/encuesta`;
-        if (qrCache.has(target)) {
-            setQrSrc(qrCache.get(target));
+        if (!targetUrl) return;
+        if (qrCache.has(targetUrl)) {
+            setQrSrc(qrCache.get(targetUrl));
             return;
         }
         let mounted = true;
-        QRCode.toDataURL(target, {
+        QRCode.toDataURL(targetUrl, {
             width: 440,
             margin: 2,
             errorCorrectionLevel: 'L',
             color: { dark: '#000000', light: '#ffffff' }
         })
             .then((url) => {
-                qrCache.set(target, url);
+                qrCache.set(targetUrl, url);
                 if (mounted) setQrSrc(url);
             })
             .catch(() => {});
         return () => {
             mounted = false;
         };
-    }, []);
+    }, [targetUrl]);
 
     if (!poll) return null;
 
@@ -42,12 +48,17 @@ function LivePollOverlayCard({ poll, compact = false, sweepTrigger = 0 }) {
     const showResults = Boolean(poll.showResults);
     const isClosed = poll.status === 'closed';
     const isOpen = poll.status === 'open';
+    const courtLabel = poll.courtName || (resolvedCourtId === 'cancha-2' ? 'Cancha 2' : 'Cancha 1');
 
     const statusText = showResults
         ? (isClosed ? 'RESULTADO FINAL' : 'RESULTADOS EN VIVO')
         : isOpen
             ? 'VOTACIÓN EN VIVO'
             : 'ENCUESTA';
+
+    const subtitleText = poll.matchLabel
+        ? `${courtLabel} · ${poll.matchLabel}`
+        : `${courtLabel} · Transmisión Oficial`;
 
     return (
         <div
@@ -112,7 +123,7 @@ function LivePollOverlayCard({ poll, compact = false, sweepTrigger = 0 }) {
                             </span>
                         </div>
                         <p className="text-xs font-semibold text-slate-300 truncate">
-                            {poll.matchLabel ? poll.matchLabel : 'Padel Chilecito · Transmisión Oficial'}
+                            {subtitleText}
                         </p>
                     </div>
                 </div>
@@ -181,7 +192,7 @@ function LivePollOverlayCard({ poll, compact = false, sweepTrigger = 0 }) {
                                     : '0 5px 14px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
                             }}
                         >
-                            {/* Fila superior: Número, Nombre del Jugador, Votos y Porcentaje */}
+                            {/* Fila superior: Número, Nombre del Jugador y Porcentaje */}
                             <div className="flex items-center justify-between gap-2.5 mb-2">
                                 <div className="flex items-center gap-2.5 min-w-0">
                                     <span
@@ -249,7 +260,7 @@ function LivePollOverlayCard({ poll, compact = false, sweepTrigger = 0 }) {
                 })}
             </div>
 
-            {/* Bloque QR Broadcast integrado mientras la votación está abierta */}
+            {/* Bloque QR Broadcast integrado apuntando directamente a esta cancha */}
             {isOpen && qrSrc ? (
                 <div
                     className="mt-3.5 rounded-xl border border-lime-400/30 px-4 py-3 flex items-center justify-between gap-4"
@@ -269,7 +280,7 @@ function LivePollOverlayCard({ poll, compact = false, sweepTrigger = 0 }) {
                             Apuntá la cámara de tu celular al código QR y elegí al jugador del partido.
                         </p>
                         <p className="text-[11px] font-bold text-lime-400 tracking-wide truncate pt-0.5">
-                            Red Padel LR · En Vivo
+                            Red Padel LR · {courtLabel}
                         </p>
                     </div>
 
@@ -283,7 +294,7 @@ function LivePollOverlayCard({ poll, compact = false, sweepTrigger = 0 }) {
                     >
                         <img
                             src={qrSrc}
-                            alt="QR para votar en vivo"
+                            alt={`QR para votar en vivo (${courtLabel})`}
                             className="w-full h-full object-contain block"
                             style={{ imageRendering: 'pixelated' }}
                         />
@@ -293,7 +304,7 @@ function LivePollOverlayCard({ poll, compact = false, sweepTrigger = 0 }) {
                 <div className="mt-3 pt-2.5 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-400">
                     <span className="truncate font-medium">
                         {showResults
-                            ? 'Jugador del Partido · Padel Chilecito'
+                            ? `${courtLabel} · Padel Chilecito`
                             : 'Votación cerrada'}
                     </span>
                     <span className="font-semibold text-lime-400 whitespace-nowrap ml-2">

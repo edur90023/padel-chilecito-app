@@ -39,6 +39,8 @@ const historyOptionSnapshotSchema = new mongoose.Schema({
 const dailyWinnerSchema = new mongoose.Schema({
     id: { type: String, required: true },
     pollId: { type: String, required: true },
+    courtId: { type: String, default: 'cancha-1' },
+    courtName: { type: String, default: 'Cancha 1' },
     question: { type: String, required: true },
     matchLabel: { type: String, default: '' },
     winnerOptionId: { type: String, required: true },
@@ -50,11 +52,28 @@ const dailyWinnerSchema = new mongoose.Schema({
     finishedAt: { type: Date, default: Date.now }
 }, { _id: false });
 
+const courtConfigSchema = new mongoose.Schema({
+    id: { type: String, required: true },
+    name: { type: String, required: true, trim: true }
+}, { _id: false });
+
 const livePollSchema = new mongoose.Schema({
     configKey: {
         type: String,
         default: 'main_poll',
         unique: true
+    },
+    courtId: {
+        type: String,
+        default: 'cancha-1'
+    },
+    courtName: {
+        type: String,
+        default: 'Cancha 1'
+    },
+    courts: {
+        type: [courtConfigSchema],
+        default: undefined
     },
     activePoll: {
         type: activePollSchema,

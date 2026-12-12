@@ -4,6 +4,18 @@ import axios, { API_BASE_URL } from '../api/axiosConfig';
 const VOTER_ID_KEY = 'redpadel_live_poll_voter_id';
 const VOTED_MAP_KEY = 'redpadel_live_poll_voted_map';
 
+export const DEFAULT_COURTS = [
+    { id: 'cancha-1', name: 'Cancha 1' },
+    { id: 'cancha-2', name: 'Cancha 2' }
+];
+
+export const normalizeCourtId = (raw) => {
+    const val = String(raw || '').trim().toLowerCase();
+    if (!val || val === 'main_poll' || val === '1' || val === 'cancha1') return 'cancha-1';
+    if (val === '2' || val === 'cancha2') return 'cancha-2';
+    return val;
+};
+
 export const getOrCreateVoterId = () => {
     try {
         let existing = localStorage.getItem(VOTER_ID_KEY);
@@ -36,8 +48,8 @@ export const saveVotedOptionForPoll = (pollId, optionId) => {
         const raw = localStorage.getItem(VOTED_MAP_KEY);
         const parsed = raw ? JSON.parse(raw) : {};
         const keys = Object.keys(parsed);
-        // Mantener el mapa liviano (últimas 15 encuestas)
-        if (keys.length > 15) {
+        // Mantener el mapa liviano (últimas 30 encuestas entre canchas)
+        if (keys.length > 30) {
             delete parsed[keys[0]];
         }
         parsed[pollId] = optionId;
@@ -47,34 +59,62 @@ export const saveVotedOptionForPoll = (pollId, optionId) => {
     }
 };
 
-export function useLivePoll({ skipWakeupBanner = false } = {}) {
-    const [pollState, setPollState] = useState({
+const normalizeStatePayload = (data, requestedCourtId = 'cancha-1') => {
+    const normCourt = normalizeCourtId(requestedCourtId);
+    const courts = Array.isArray(data?.courts) && data.courts.length > 0
+        ? data.courts
+        : DEFAULT_COURTS;
+    const pollsByCourt = data?.pollsByCourt && typeof data.pollsByCourt === 'object'
+        ? data.pollsByCourt
+        : { 'cancha-1': data?.activePoll || null };
+
+    const activePoll = pollsByCourt[normCourt] !== undefined
+        ? pollsByCourt[normCourt]
+        : (normCourt === 'cancha-1' ? (data?.activePoll || null) : null);
+
+    return {
+        courtId: normCourt,
+        courts,
+        pollsByCourt,
+        activePoll,
+        dailyHistory: Array.isArray(data?.dailyHistory) ? data.dailyHistory : [],
+        serverTime: data?.serverTime || null
+    };
+};
+
+export function useLivePoll({ skipWakeupBanner = false, courtId = 'cancha-1' } = {}) {
+    const targetCourt = normalizeCourtId(courtId);
+    const [pollState, setPollState] = useState(() => ({
+        courtId: targetCourt,
+        courts: DEFAULT_COURTS,
+        pollsByCourt: {},
         activePoll: null,
         dailyHistory: [],
         serverTime: null
-    });
+    }));
     const [loading, setLoading] = useState(true);
     const [isConnected, setIsConnected] = useState(false);
     const fallbackTimerRef = useRef(null);
 
+    const applyIncomingState = useCallback((rawData) => {
+        if (!rawData) return;
+        setPollState(normalizeStatePayload(rawData, targetCourt));
+    }, [targetCourt]);
+
     const fetchState = useCallback(async () => {
         try {
-            const response = await axios.get('/live-poll', {
+            const response = await axios.get(`/live-poll?cancha=${encodeURIComponent(targetCourt)}`, {
                 skipWakeupBanner
             });
             if (response?.data) {
-                setPollState({
-                    activePoll: response.data.activePoll || null,
-                    dailyHistory: Array.isArray(response.data.dailyHistory) ? response.data.dailyHistory : [],
-                    serverTime: response.data.serverTime || null
-                });
+                setPollState(normalizeStatePayload(response.data, targetCourt));
             }
-        } catch (err) {
+        } catch {
             // Silencioso en reintentos de fondo
         } finally {
             setLoading(false);
         }
-    }, [skipWakeupBanner]);
+    }, [skipWakeupBanner, targetCourt]);
 
     useEffect(() => {
         let isMounted = true;
@@ -96,9 +136,10 @@ export function useLivePoll({ skipWakeupBanner = false } = {}) {
             }, 2500);
         };
 
+        const streamPath = `/api/live-poll/stream?cancha=${encodeURIComponent(targetCourt)}`;
         const streamUrl = API_BASE_URL
-            ? `${API_BASE_URL}/api/live-poll/stream`
-            : '/api/live-poll/stream';
+            ? `${API_BASE_URL}${streamPath}`
+            : streamPath;
 
         let eventSource = null;
         if (typeof EventSource !== 'undefined') {
@@ -115,11 +156,7 @@ export function useLivePoll({ skipWakeupBanner = false } = {}) {
                     if (!isMounted) return;
                     try {
                         const data = JSON.parse(event.data);
-                        setPollState({
-                            activePoll: data.activePoll || null,
-                            dailyHistory: Array.isArray(data.dailyHistory) ? data.dailyHistory : [],
-                            serverTime: data.serverTime || null
-                        });
+                        setPollState(normalizeStatePayload(data, targetCourt));
                         setLoading(false);
                         setIsConnected(true);
                         stopFallbackPolling();
@@ -147,14 +184,17 @@ export function useLivePoll({ skipWakeupBanner = false } = {}) {
                 eventSource.close();
             }
         };
-    }, [fetchState]);
+    }, [fetchState, targetCourt]);
 
     return {
+        courtId: targetCourt,
+        courts: pollState.courts,
+        pollsByCourt: pollState.pollsByCourt,
         activePoll: pollState.activePoll,
         dailyHistory: pollState.dailyHistory,
         loading,
         isConnected,
         refresh: fetchState,
-        setPollState
+        setPollState: applyIncomingState
     };
 }
