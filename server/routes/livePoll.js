@@ -124,13 +124,15 @@ const serializeSinglePoll = (rawActive, courtMeta = { id: 'cancha-1', name: 'Can
     };
 };
 
-const serializeMultiCourtState = ({ courts, rawPollsByCourt, dailyHistory }, requestedCourtId = 'cancha-1') => {
-    const safeCourts = ensureDefaultCourts(courts);
+const serializeMultiCourtState = (snapshot, requestedCourtId = 'cancha-1') => {
+    const safeCourts = ensureDefaultCourts(snapshot?.courts);
     const normCourtId = normalizeCourtId(requestedCourtId);
+    const sourcePolls = snapshot?.rawPollsByCourt || snapshot?.pollsByCourt || {};
+    const dailyHistory = snapshot?.dailyHistory;
     const pollsByCourt = {};
 
     safeCourts.forEach((court) => {
-        pollsByCourt[court.id] = serializeSinglePoll(rawPollsByCourt?.[court.id] || null, court);
+        pollsByCourt[court.id] = serializeSinglePoll(sourcePolls?.[court.id] || null, court);
     });
 
     const formattedHistory = Array.isArray(dailyHistory)
@@ -233,7 +235,11 @@ const loadFullSnapshot = async () => {
         dailyHistory
     };
 
-    return memoryState;
+    return {
+        courts,
+        rawPollsByCourt,
+        dailyHistory
+    };
 };
 
 const broadcastAllState = async (snapshotOverride = null) => {
