@@ -416,7 +416,7 @@ router.post('/vote', async (req, res) => {
 // 4. CREAR / REEMPLAZAR ENCUESTA ACTIVA EN UNA CANCHA (Solo Operador / Admin)
 router.post('/create', isPollOperator, async (req, res) => {
     try {
-        const { courtId: rawCourtId, question, matchLabel, players, autoOpen } = req.body || {};
+        const { courtId: rawCourtId, question, matchLabel, players, autoOpen, showOverlay } = req.body || {};
         const targetCourtId = normalizeCourtId(rawCourtId || req.query.cancha || 'cancha-1');
         const cleanQuestion = String(question || '').trim() || '¿Quién crees que es el jugador del partido?';
         const cleanMatchLabel = String(matchLabel || '').trim();
@@ -443,7 +443,7 @@ router.post('/create', isPollOperator, async (req, res) => {
                 votes: 0
             })),
             status: autoOpen ? 'open' : 'draft',
-            showOverlay: Boolean(autoOpen),
+            showOverlay: Boolean(showOverlay),
             showResults: false,
             voterIds: [],
             createdAt: new Date(),

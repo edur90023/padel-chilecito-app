@@ -212,7 +212,8 @@ function LivePollOperatorPanel() {
                 question: draft.question.trim() || DEFAULT_QUESTION,
                 matchLabel: draft.matchLabel.trim(),
                 players: cleanPlayers,
-                autoOpen
+                autoOpen,
+                showOverlay: false
             });
             if (res.data?.state) setPollState(res.data.state);
             updateDraft(courtId, EMPTY_DRAFT());
@@ -220,8 +221,8 @@ function LivePollOperatorPanel() {
             setEditingCourtId(null);
             showSuccess(
                 autoOpen
-                    ? `¡Encuesta creada, abierta y en vivo en ${courtMeta.name}!`
-                    : `Encuesta cargada como borrador en ${courtMeta.name}.`
+                    ? `Encuesta creada y abierta en ${courtMeta.name}. El overlay OBS permanece apagado hasta que lo enciendas.`
+                    : `Encuesta cargada en ${courtMeta.name} (votación y OBS apagados).`
             );
         } catch (err) {
             setError(err.response?.data?.error || 'Error al crear la encuesta.');
@@ -662,7 +663,7 @@ function LivePollOperatorPanel() {
                         onClick={() => handleCreatePoll(courtId, true)}
                         className="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-lime-500 to-emerald-500 hover:opacity-95 text-slate-950 font-extrabold text-xs sm:text-sm transition shadow-lg"
                     >
-                        Crear, Abrir y Mostrar en OBS
+                        Crear y Abrir Votación (OBS Apagado)
                     </button>
                 </div>
             </div>
